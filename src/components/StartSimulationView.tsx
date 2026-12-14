@@ -5,9 +5,9 @@ import Link from 'next/link'
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
 import { Textarea } from '@/components/ui/textarea'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Loader2, ChevronRight, ChevronLeft, Check, Swords, CreditCard } from 'lucide-react'
-import api, { isEmailNotVerified, isMfaRequired, isPaymentRequired } from '@/src/lib/api'
-import { useAttemptPrice } from '@/src/hooks/useAttemptPrice'
+import { Loader2, ChevronRight, ChevronLeft, Check, Swords } from 'lucide-react'
+import api, { isPaymentRequired } from '@/src/lib/api'
+import { Paywall } from '@/src/components/payments/Paywall'
 import { useAuth } from '@/src/context/AuthContext'
 import { acceptTerms, hasAcceptedTerms } from '@/src/lib/terms-consent'
 import { cn } from '@/lib/utils'
@@ -63,12 +63,19 @@ export function StartSimulationView({ onClose, onCreated }: StartSimulationViewP
 
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState('')
-  // Individuals without a paid attempt go to Stripe Checkout instead of starting.
-  const { profile } = useAuth()
+  // Individuals without a paid attempt see the paywall instead of the setup.
+  // The cached profile can be stale (e.g. credits spent in another tab), so
+  // refresh it on entry; the backend refuses to start without a credit anyway
+  // and its 402 also brings the paywall up.
+  const { profile, refresh } = useAuth()
   const [paymentRequired, setPaymentRequired] = useState(false)
-  const [paying, setPaying] = useState(false)
-  const attemptPrice = useAttemptPrice()
   const needsPayment = paymentRequired || profile?.requiresPayment === true
+
+  useEffect(() => {
+    refresh().catch(() => {
+      /* keep the cached profile; the backend still enforces payment */
+    })
+  }, [refresh])
 
   useEffect(() => {
     setAcceptedTerms(hasAcceptedTerms())
@@ -143,22 +150,7 @@ export function StartSimulationView({ onClose, onCreated }: StartSimulationViewP
     }
   }
 
-  const handleCheckout = async () => {
-    setPaying(true)
-    setError('')
-    try {
-      const { url } = await api.payments.checkout()
-      window.location.href = url
-    } catch (err: unknown) {
-      // Payments can require 2FA / a verified email — send them to set it up.
-      if (isMfaRequired(err) || isEmailNotVerified(err)) {
-        window.location.href = '/settings?tab=security'
-        return
-      }
-      setError(err instanceof Error ? err.message : 'Could not open checkout')
-      setPaying(false)
-    }
-  }
+  if (needsPayment) return <Paywall onBack={onClose} />
 
   const stepIndex = STEPS.indexOf(step)
   const enter = prefersReducedMotion ? false : { opacity: 0, y: 20 }
@@ -368,13 +360,6 @@ export function StartSimulationView({ onClose, onCreated }: StartSimulationViewP
 
               <GoldDivider variant="line" className="my-8" />
 
-              {needsPayment && (
-                <div className="mb-4 rounded-[3px] border border-[color:var(--color-chessboard-gold)]/40 bg-card/90 p-4 text-sm text-[color:var(--color-chessboard-smoke)]">
-                  Each war room attempt is {attemptPrice} for individual founders. Pay securely through
-                  Stripe, then start your simulation.
-                </div>
-              )}
-
               <div className="flex items-start gap-3 rounded-[3px] border border-[color:var(--color-chessboard-ash)]/40 bg-card/90 p-4">
                 <Checkbox
                   id="start-terms"
@@ -406,42 +391,26 @@ export function StartSimulationView({ onClose, onCreated }: StartSimulationViewP
                   variant="ghost"
                   icon={ChevronLeft}
                   onClick={() => setStep('idea')}
-                  disabled={creating || paying}
+                  disabled={creating}
                   className="w-full sm:w-auto"
                 >
                   Back
                 </ChessboardCTA>
-                {needsPayment ? (
-                  <ChessboardCTA
-                    size="md"
-                    variant="primary"
-                    icon={paying ? Loader2 : CreditCard}
-                    onClick={handleCheckout}
-                    disabled={paying}
-                    className={cn(
-                      'w-full sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed',
-                      paying && '[&>svg]:animate-spin',
-                    )}
-                  >
-                    {paying ? 'Opening checkout...' : `Pay ${attemptPrice} to start`}
-                  </ChessboardCTA>
-                ) : (
-                  <ChessboardCTA
-                    size="md"
-                    variant="primary"
-                    sfxKey="nav.door-open"
-                    icon={creating ? Loader2 : undefined}
-                    iconRight={creating ? undefined : ChevronRight}
-                    onClick={handleCreateSimulation}
-                    disabled={creating || !acceptedTerms}
-                    className={cn(
-                      'w-full sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed',
-                      creating && '[&>svg]:animate-spin',
-                    )}
-                  >
-                    {creating ? 'Creating...' : 'Start Simulation'}
-                  </ChessboardCTA>
-                )}
+                <ChessboardCTA
+                  size="md"
+                  variant="primary"
+                  sfxKey="nav.door-open"
+                  icon={creating ? Loader2 : undefined}
+                  iconRight={creating ? undefined : ChevronRight}
+                  onClick={handleCreateSimulation}
+                  disabled={creating || !acceptedTerms}
+                  className={cn(
+                    'w-full sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed',
+                    creating && '[&>svg]:animate-spin',
+                  )}
+                >
+                  {creating ? 'Creating...' : 'Start Simulation'}
+                </ChessboardCTA>
               </div>
             </motion.section>
           )}

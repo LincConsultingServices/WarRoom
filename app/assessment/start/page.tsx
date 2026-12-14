@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
@@ -12,10 +12,9 @@ import {
   Crown,
   FileText,
   Swords,
-  CreditCard,
 } from 'lucide-react'
-import api, { isEmailNotVerified, isMfaRequired, isPaymentRequired } from '@/src/lib/api'
-import { useAttemptPrice } from '@/src/hooks/useAttemptPrice'
+import api, { isPaymentRequired } from '@/src/lib/api'
+import { Paywall } from '@/src/components/payments/Paywall'
 import { useAuth } from '@/src/context/AuthContext'
 import { acceptTerms, hasAcceptedTerms } from '@/src/lib/terms-consent'
 import { cn } from '@/lib/utils'
@@ -104,12 +103,19 @@ export default function SimulationStartPage() {
   const [acceptedTerms, setAcceptedTerms] = useState(() => hasAcceptedTerms())
   const [isStarting, setIsStarting] = useState(false)
   const [error, setError] = useState('')
-  // Individuals without a paid attempt go to Stripe Checkout instead of starting.
-  const { profile } = useAuth()
+  // Individuals without a paid attempt see the paywall instead of this page.
+  // Refresh the cached profile on entry so a spent credit is noticed; the
+  // backend refuses to start without one anyway, and its 402 also shows the
+  // paywall.
+  const { profile, refresh } = useAuth()
   const [paymentRequired, setPaymentRequired] = useState(false)
-  const [paying, setPaying] = useState(false)
-  const attemptPrice = useAttemptPrice()
   const needsPayment = paymentRequired || profile?.requiresPayment === true
+
+  useEffect(() => {
+    refresh().catch(() => {
+      /* keep the cached profile; the backend still enforces payment */
+    })
+  }, [refresh])
 
   // Narrator onboarding for this phase
   useNarratorOnboarding('assessment', { delayMs: 1200 })
@@ -137,23 +143,6 @@ export default function SimulationStartPage() {
     }
   }
 
-  const handleCheckout = async () => {
-    setPaying(true)
-    setError('')
-    try {
-      const { url } = await api.payments.checkout()
-      window.location.href = url
-    } catch (err: unknown) {
-      // Payments can require 2FA / a verified email — send them to set it up.
-      if (isMfaRequired(err) || isEmailNotVerified(err)) {
-        window.location.href = '/settings?tab=security'
-        return
-      }
-      setError(err instanceof Error ? err.message : 'Could not open checkout.')
-      setPaying(false)
-    }
-  }
-
   const handleLevelSelect = useCallback(
     (id: 1 | 2) => {
       setLevel(id)
@@ -168,6 +157,8 @@ export default function SimulationStartPage() {
   }, [])
 
   // ── Render ───────────────────────────────────────────────────────────────
+
+  if (needsPayment) return <Paywall onBack={() => router.push('/dashboard')} />
 
   return (
     <div className="min-h-screen bg-[color:var(--color-chessboard-void)] text-[color:var(--color-chessboard-ivory)] relative overflow-x-hidden">
@@ -558,39 +549,18 @@ export default function SimulationStartPage() {
 
           {/* Start CTA */}
           <div {...startIntro} className="flex flex-col items-stretch gap-3">
-            {needsPayment ? (
-              <>
-                <ChessboardCTA
-                  size="lg"
-                  variant="primary"
-                  icon={CreditCard}
-                  disabled={paying}
-                  onClick={handleCheckout}
-                  className="w-full justify-center"
-                >
-                  {paying ? 'Opening checkout…' : `Pay ${attemptPrice} to start`}
-                </ChessboardCTA>
-                <p
-                  className="text-center text-[10px] uppercase tracking-[0.18em] text-[color:var(--color-chessboard-smoke)]"
-                  style={{ fontFamily: 'var(--font-display)' }}
-                >
-                  Each war room attempt is {attemptPrice} for individual founders
-                </p>
-              </>
-            ) : (
-              <ChessboardCTA
-                size="lg"
-                variant="primary"
-                icon={Swords}
-                disabled={isStarting || !acceptedTerms}
-                onClick={handleStart}
-                className="w-full justify-center"
-              >
-                {isStarting ? 'Preparing the Chessboard…' : 'Enter the Trial'}
-              </ChessboardCTA>
-            )}
+            <ChessboardCTA
+              size="lg"
+              variant="primary"
+              icon={Swords}
+              disabled={isStarting || !acceptedTerms}
+              onClick={handleStart}
+              className="w-full justify-center"
+            >
+              {isStarting ? 'Preparing the Chessboard…' : 'Enter the Trial'}
+            </ChessboardCTA>
 
-            {!needsPayment && !acceptedTerms && (
+            {!acceptedTerms && (
               <motion.p
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
